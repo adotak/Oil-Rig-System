@@ -1,74 +1,78 @@
-from datetime import datetime, timedelta
-from typing import Optional
-from jose import JWTError, jwt
-from passlib.context import CryptContext
+import os
+import secrets
+from datetime import timedelta
+
+import bcrypt
+import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
+
 import models
-from database import SessionLocal
+from database import SessionLocal, get_db, utcnow
 
-SECRET_KEY = "supersecret_oilrig_key_change_in_production"
+# Without a configured key, use a random one: logins end when the server restarts, but nobody can
+# forge a token by reading this file.
+SECRET_KEY = os.getenv("OILRIG_SECRET_KEY") or secrets.token_hex(32)
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60
+TOKEN_LIFETIME = timedelta(hours=24)
+DEMO_PASSWORD = os.getenv("OILRIG_DEMO_PASSWORD", "password123")
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/token")
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 def verify_password(plain_password, hashed_password):
-    return pwd_context.verify(plain_password, hashed_password)
+    # bcrypt reads at most 72 bytes and rejects longer input.
+    return bcrypt.checkpw(plain_password.encode()[:72], hashed_password.encode())
+
 
 def get_password_hash(password):
-    return pwd_context.hash(password)
+    return bcrypt.hashpw(password.encode()[:72], bcrypt.gensalt()).decode()
+
 
 def get_user(db: Session, username: str):
     return db.query(models.User).filter(models.User.username == username).first()
 
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
-    to_encode = data.copy()
-    if expires_delta:
-        expire = datetime.utcnow() + expires_delta
-    else:
-        expire = datetime.utcnow() + timedelta(hours=24)
-    to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
 
-async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
+def create_access_token(username: str):
+    from datetime import datetime, timezone
+
+    expires = datetime.now(timezone.utc) + TOKEN_LIFETIME
+    return jwt.encode({"sub": username, "exp": expires}, SECRET_KEY, algorithm=ALGORITHM)
+
+
+def user_from_token(token: str, db: Session):
+    """The token's user, or None if the token is invalid, expired or for a deleted user."""
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str = payload.get("sub")
-        if username is None:
-            raise credentials_exception
-    except JWTError:
-        raise credentials_exception
-    user = get_user(db, username=username)
+        username = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM]).get("sub")
+    except jwt.PyJWTError:
+        return None
+    return get_user(db, username) if username else None
+
+
+def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
+    user = user_from_token(token, db)
     if user is None:
-        raise credentials_exception
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return user
 
-async def get_current_admin_user(current_user: models.User = Depends(get_current_user)):
+
+def get_current_admin_user(current_user: models.User = Depends(get_current_user)):
     if current_user.role != "Admin":
         raise HTTPException(status_code=403, detail="Not enough permissions")
     return current_user
 
+
 def seed_users():
-    db = SessionLocal()
-    if db.query(models.User).count() == 0:
-        admin = models.User(username="admin", hashed_password=get_password_hash("password123"), role="Admin")
-        viewer = models.User(username="viewer", hashed_password=get_password_hash("password123"), role="Viewer")
-        db.add_all([admin, viewer])
-        db.commit()
-    db.close()
+    with SessionLocal() as db:
+        if db.query(models.User).count() == 0:
+            hashed = get_password_hash(DEMO_PASSWORD)
+            db.add_all([
+                models.User(username="admin", hashed_password=hashed, role="Admin"),
+                models.User(username="viewer", hashed_password=hashed, role="Viewer"),
+            ])
+            db.commit()

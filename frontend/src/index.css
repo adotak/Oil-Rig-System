@@ -441,3 +441,56 @@ body {
   background-color: var(--status-warning);
   box-shadow: 0 0 10px rgba(245, 158, 11, 0.5);
 }
+
+.cmd-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.panel-note {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+}
+
+.dashboard-content {
+  min-width: 0;
+}
+
+@media (min-width: 901px) {
+  .sidebar {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+  }
+}
+
+@media (max-width: 900px) {
+  .app-container {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sidebar {
+    flex-direction: row;
+    justify-content: space-between;
+    padding: 1rem;
+    border-right: none;
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  .dashboard-content {
+    padding: 1rem;
+    gap: 1.25rem;
+  }
+
+  .grid-cards,
+  .bottom-panels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .chat-panel {
+    width: calc(100vw - 40px);
+    height: min(500px, 70vh);
+  }
+}

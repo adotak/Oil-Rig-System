@@ -2,7 +2,12 @@ import random
 import math
 from .core import Position3D, FaultType, TaskType
 
+BREAKDOWN_CHANCE = 0.01  # per move
+
+
 class BaseRobotArm:
+    SPEED = 8  # grid units per move; a full battery covers 160
+
     def __init__(self, arm_id: str, type_str: str):
         self.arm_id = arm_id
         self.type_str = type_str
@@ -29,6 +34,9 @@ class BaseRobotArm:
         self.fault_history.append(f"{self.fault_status.value} due to {cause}")
         self.status_text = "FAULT"
 
+    def charge(self, amount: int = 5):
+        self.battery_level = min(100, self.battery_level + amount)
+
     def recover(self):
         if self.fault_status != FaultType.NO_FAULT:
             self.is_operational = True
@@ -44,21 +52,24 @@ class MovementArm(BaseRobotArm):
         if not self.is_operational:
             return
 
-        if random.randint(0, 19) == 0:
+        if random.random() < BREAKDOWN_CHANCE:
             self.trigger_fault("Random during movement")
             return
 
-        # Simple stepping towards target
+        # Step towards the target without overshooting it.
         dx = new_pos.x - self.position.x
         dy = new_pos.y - self.position.y
         dist = math.hypot(dx, dy)
         if dist > 0:
-            self.position.x += (dx/dist) * 2
-            self.position.y += (dy/dist) * 2
+            step = min(self.SPEED, dist)
+            self.position.x += (dx/dist) * step
+            self.position.y += (dy/dist) * step
 
         self.consume_battery(5)
 
 class TaskArm(BaseRobotArm):
+    SPEED = 10
+
     def __init__(self, arm_id: str):
         super().__init__(arm_id, "Task")
 
@@ -66,16 +77,18 @@ class TaskArm(BaseRobotArm):
         if not self.is_operational:
             return
 
-        if random.randint(0, 19) == 0:
+        if random.random() < BREAKDOWN_CHANCE:
             self.trigger_fault("Random during movement")
             return
 
+        # Step towards the target without overshooting it.
         dx = new_pos.x - self.position.x
         dy = new_pos.y - self.position.y
         dist = math.hypot(dx, dy)
         if dist > 0:
-            self.position.x += (dx/dist) * 4
-            self.position.y += (dy/dist) * 4
+            step = min(self.SPEED, dist)
+            self.position.x += (dx/dist) * step
+            self.position.y += (dy/dist) * step
 
         self.consume_battery(5)
 

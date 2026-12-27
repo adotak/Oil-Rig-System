@@ -1,54 +1,42 @@
-import pandas as pd
-from sklearn.ensemble import IsolationForest
+"""Train the anomaly detector on simulated healthy valves.
+
+The feature is pressure as a share of the valve's normal pressure, so one model fits all four valves.
+Run `python train_model.py` to rebuild anomaly_model.joblib; the Docker image does this when it is built.
+"""
+from pathlib import Path
+
 import joblib
-from database import SessionLocal
-import models
+from sklearn.ensemble import IsolationForest
 
-def train():
-    print("Connecting to database to extract telemetry...")
-    db = SessionLocal()
-    
-    # Query all pressure readings
-    readings = db.query(models.SensorReading).filter(models.SensorReading.metric == "pressure").all()
-    
-    if len(readings) < 50:
-        print("Not enough data to train. Generating 1000 synthetic pressure records for ML training...")
-        import random, datetime
-        base_time = datetime.datetime.utcnow() - datetime.timedelta(hours=24)
-        for i in range(1000):
-            # Normal pressure 950-1050
-            val = random.uniform(950, 1050)
-            # Inject 5% anomalies (pressure drop to 800-850 or spike to 1200)
-            if random.random() < 0.05:
-                val = random.choice([random.uniform(800, 850), random.uniform(1150, 1250)])
-            new_r = models.SensorReading(equipment_id="V-101", metric="pressure", value=val, timestamp=base_time + datetime.timedelta(minutes=i))
-            db.add(new_r)
-        db.commit()
-        readings = db.query(models.SensorReading).filter(models.SensorReading.metric == "pressure").all()
+from domain import valves as valve_domain
 
-    # Extract pressure values
-    data = []
-    for r in readings:
-        data.append({"equipment_id": r.equipment_id, "pressure": r.value, "timestamp": r.timestamp})
-        
-    df = pd.DataFrame(data)
-    print(f"Extracted {len(df)} telemetry records.")
-    
-    # We will train an Isolation Forest on the pressure data
-    # An Isolation Forest isolates anomalies (outliers) from the normal distribution
-    X = df[['pressure']]
-    
-    print("Training Isolation Forest ML model...")
-    # contamination = 0.05 implies we expect 5% of data to be anomalies (faults)
-    model = IsolationForest(n_estimators=100, contamination=0.05, random_state=42)
-    model.fit(X)
-    
-    # Save the trained model to disk
-    model_path = "anomaly_model.joblib"
-    joblib.dump(model, model_path)
-    
-    print(f"ML Model successfully trained and exported to {model_path}!")
-    db.close()
+MODEL_PATH = Path(__file__).with_name("anomaly_model.joblib")
+
+
+def healthy_readings(count=4000):
+    kinds = (valve_domain.ButterflyValve, valve_domain.GateValve, valve_domain.CheckValve,
+             valve_domain.PressureReliefValve)
+    group = [kind("train", "lab") for kind in kinds]
+    rows = []
+    for valve in group:
+        valve.open()
+        for _ in range(count // len(group)):
+            valve.monitor()
+            if valve.leaking:  # keep only healthy readings
+                valve.perform_maintenance()
+                valve.open()
+                continue
+            rows.append([valve.pressure_ratio])
+    return rows
+
+
+def train(path=MODEL_PATH):
+    model = IsolationForest(n_estimators=100, contamination=0.001, random_state=42)
+    model.fit(healthy_readings())
+    joblib.dump(model, path)
+    return model
+
 
 if __name__ == "__main__":
     train()
+    print(f"Saved {MODEL_PATH.name}")

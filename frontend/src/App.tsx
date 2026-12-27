@@ -1,8 +1,9 @@
-import { useEffect, useState, useRef } from 'react'
+import { useCallback, useEffect, useState, useRef } from 'react'
 import './index.css'
 import { Login } from './Login'
 import { AnalyticsPanel } from './AnalyticsPanel'
 import { ChatPanel } from './ChatPanel'
+import { api, LOGGED_OUT, wsUrl } from './api'
 
 interface Equipment {
   id: string
@@ -20,7 +21,6 @@ interface RCAReport {
   target: string
   cause: string
   reason: string
-  timestamp: string
 }
 
 interface Robot {
@@ -31,6 +31,7 @@ interface Robot {
   y: number
   target_x: number
   target_y: number
+  battery: number
 }
 
 interface TelemetryData {
@@ -52,37 +53,64 @@ function App() {
   const [token, setToken] = useState<string | null>(localStorage.getItem('token'))
   const [role, setRole] = useState<string | null>(localStorage.getItem('role'))
   
-  const ws = useRef<WebSocket | null>(null)
+  const [connected, setConnected] = useState(false)
+  const [notice, setNotice] = useState('')
   const logContainerRef = useRef<HTMLDivElement>(null)
   const cvContainerRef = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
-    ws.current = new WebSocket('ws://localhost:8000/ws')
+  const handleLogout = useCallback(() => {
+    localStorage.removeItem('token')
+    localStorage.removeItem('role')
+    setToken(null)
+    setRole(null)
+  }, [])
 
-    ws.current.onmessage = (event) => {
-      const data: TelemetryData = JSON.parse(event.data)
-      if (data.type === 'telemetry') {
+  useEffect(() => {
+    window.addEventListener(LOGGED_OUT, handleLogout)
+    return () => window.removeEventListener(LOGGED_OUT, handleLogout)
+  }, [handleLogout])
+
+  // Live feed: connects after login and reconnects if the server restarts.
+  useEffect(() => {
+    if (!token) return
+    let socket: WebSocket
+    let retry: ReturnType<typeof setTimeout> | undefined
+    let stopped = false
+
+    const connect = () => {
+      socket = new WebSocket(wsUrl(token))
+      socket.onmessage = (event) => {
+        const data: TelemetryData = JSON.parse(event.data)
+        if (data.type !== 'telemetry') return
+        setConnected(true)
         setEquipment(data.equipment)
-        if (data.robot_fleet) {
-          setRobots(data.robot_fleet)
-        }
-        if (data.agent_logs) {
-          setLogs(prev => [...prev, ...data.agent_logs!].slice(-50))
-        }
-        if (data.cv_alerts) {
-          setCvAlerts(prev => [...prev, ...data.cv_alerts!].slice(-20))
-        }
-        if (data.rca_reports && data.rca_reports.length > 0) {
-          // Just show the first one for the modal
-          setActiveRca(data.rca_reports[0])
-        }
+        setRobots(data.robot_fleet ?? [])
+        if (data.agent_logs?.length) setLogs(prev => [...prev, ...data.agent_logs!].slice(-50))
+        if (data.cv_alerts?.length) setCvAlerts(prev => [...prev, ...data.cv_alerts!].slice(-20))
+        if (data.rca_reports?.length) setActiveRca(data.rca_reports[0])
+      }
+      socket.onclose = (event) => {
+        if (stopped) return
+        setConnected(false)
+        if (event.code === 1008) handleLogout() // the token expired
+        else retry = setTimeout(connect, 3000)
       }
     }
+    connect()
 
     return () => {
-      ws.current?.close()
+      stopped = true
+      clearTimeout(retry)
+      socket.close()
+      setConnected(false)
     }
-  }, [])
+  }, [token, handleLogout])
+
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(''), 5000)
+    return () => clearTimeout(timer)
+  }, [notice])
 
   useEffect(() => {
     if (logContainerRef.current) logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight
@@ -123,40 +151,24 @@ function App() {
     }
   })
 
+  const command = async (path: string, body: unknown) => {
+    if (!token) return
+    try {
+      setNotice((await api<{ message: string }>(path, token, body)).message)
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Could not reach the server.')
+    }
+  }
+
   const handleDispatch = async (sector: string) => {
-    await fetch('http://localhost:8000/api/dispatch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-      body: JSON.stringify({ sector })
-    })
+    await command('/api/dispatch', { sector })
   }
 
   const handleESD = async (equipment_id: string) => {
-    if (role !== 'Admin') {
-      alert("UNAUTHORIZED: Only Admin can trigger ESD.");
-      return;
-    }
-    await fetch('http://localhost:8000/api/esd', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-      body: JSON.stringify({ equipment_id })
-    })
+    await command('/api/esd', { equipment_id })
   }
 
-  const handleResolveCV = async () => {
-    await fetch('http://localhost:8000/api/resolve_cv', { 
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-    setCvAlerts([])
-  }
-
-  const handleLogout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('role');
-    setToken(null);
-    setRole(null);
-  }
+  const handleResolveCV = () => setCvAlerts([])
 
   if (!token) {
     return (
@@ -177,11 +189,9 @@ function App() {
         <div className="logo">OilRigX AI</div>
         <div style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', marginTop: 'auto' }}>
           Autonomous Command Center<br/>
-          Status: Active<br/>
-          CV Subsystem: ONLINE<br/>
-          Swarm Link: CONNECTED<br/><br/>
+          Live feed: <span role="status">{connected ? 'Connected' : 'Connecting…'}</span><br/><br/>
           <strong>User: {role}</strong><br/>
-          <button onClick={handleLogout} style={{ marginTop: '1rem', background: 'transparent', color: 'var(--accent-red)', border: '1px solid var(--accent-red)', padding: '5px 10px', borderRadius: '4px', cursor: 'pointer' }}>Logout</button>
+          <button onClick={handleLogout} style={{ marginTop: '1rem', background: 'transparent', color: 'var(--status-critical)', border: '1px solid var(--status-critical)', padding: '5px 10px', borderRadius: '4px', cursor: 'pointer' }}>Logout</button>
         </div>
       </aside>
 
@@ -189,7 +199,7 @@ function App() {
       <main className="dashboard-content">
         <header style={{ marginBottom: '0.5rem' }}>
           <h1 style={{ fontSize: '1.8rem', fontWeight: '700' }}>Facility Digital Twin</h1>
-          <p style={{ color: 'var(--text-secondary)' }}>Live telemetry, CV Intelligence & Robotics Swarm coordination</p>
+          <p style={{ color: 'var(--text-secondary)' }}>Simulated telemetry, anomaly detection and robot coordination</p>
         </header>
 
         {/* Equipment Grid */}
@@ -236,11 +246,11 @@ function App() {
               <button className="cmd-btn" onClick={() => handleDispatch('D')}>Sector D</button>
             </div>
           </div>
-          <div style={{ flex: 1, minWidth: '350px' }}>
+          <div style={{ flex: 1, minWidth: 'min(350px, 100%)' }}>
             <h2 style={{ fontSize: '1.1rem', marginBottom: '0.75rem', color: 'var(--status-critical)', fontWeight: 600 }}>Emergency Shutdown (ESD)</h2>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               {equipment.map(eq => (
-                <button key={`esd-${eq.id}`} className="cmd-btn critical-btn" onClick={() => handleESD(eq.id)}>ESD {eq.id}</button>
+                <button key={`esd-${eq.id}`} className="cmd-btn critical-btn" disabled={role !== 'Admin' || eq.status === 'Offline'} onClick={() => handleESD(eq.id)}>ESD {eq.id}</button>
               ))}
             </div>
           </div>
@@ -248,6 +258,8 @@ function App() {
             <h2 style={{ fontSize: '1.1rem', marginBottom: '0.75rem', fontWeight: 600 }}>CV Management</h2>
             <button className="cmd-btn warning-btn" onClick={handleResolveCV}>Acknowledge & Clear Alerts</button>
           </div>
+          {role !== 'Admin' && <p className="panel-note">Only an admin can trigger an emergency shutdown.</p>}
+          {notice && <p className="panel-note" role="status">{notice}</p>}
         </section>
 
         {/* Facility Map Component */}
@@ -305,6 +317,7 @@ function App() {
                   <div className="robot-tooltip">
                     <strong>{bot.id}</strong> ({bot.type})<br/>
                     Status: {bot.status}<br/>
+                    Battery: {bot.battery}%<br/>
                     Pos: ({bot.x?.toFixed(1) || 0}, {bot.y?.toFixed(1) || 0})<br/>
                     {bot.target_x !== undefined && bot.target_y !== undefined && (
                       <>Target: ({bot.target_x.toFixed(1)}, {bot.target_y.toFixed(1)})</>
@@ -334,7 +347,7 @@ function App() {
           
           <div>
             <h2 style={{ fontSize: '1.2rem', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <span style={{ color: 'var(--accent-cyan)' }}>●</span> Computer Vision Feed
+              <span style={{ color: 'var(--accent-cyan)' }}>●</span> Camera Alerts (simulated)
             </h2>
             <div className="glass-panel cv-feed-container" ref={cvContainerRef}>
               {cvAlerts.length === 0 ? (
@@ -345,7 +358,7 @@ function App() {
                     <span className="cv-icon">📷</span>
                     <div>
                       <div style={{ fontWeight: '600', color: 'var(--status-critical)' }}>{alert.value}</div>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Location: Sector {alert.sector} | Target Locked</div>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Location: Sector {alert.sector}</div>
                     </div>
                   </div>
                 ))
@@ -360,21 +373,25 @@ function App() {
         <div className="modal-overlay">
           <div className="glass-panel rca-modal">
             <div className="rca-header">
-              <h2 style={{ color: 'var(--status-critical)', margin: 0 }}>🚨 AI Root Cause Analysis</h2>
-              <button className="close-btn" onClick={() => setActiveRca(null)}>&times;</button>
+              <h2 style={{ color: 'var(--status-critical)', margin: 0 }}>🚨 Root Cause Analysis</h2>
+              <button className="close-btn" aria-label="Close" onClick={() => setActiveRca(null)}>&times;</button>
             </div>
             
             <p><strong>Incident Target:</strong> {activeRca.target} Critical Failure</p>
-            <p style={{ marginTop: '1rem' }}>The Knowledge Graph has traced the propagation path of this failure. Traditional SCADA would only alert on {activeRca.target}, but OilRigX AI identifies the origin.</p>
-            
             <div className="dependency-tree">
-              {activeRca.cause} (Origin)<br/>
-              &nbsp;│<br/>
-              &nbsp;└──► {activeRca.target} (Failure Point)
+              {activeRca.cause === activeRca.target ? (
+                <>{activeRca.target} (origin and failure point)</>
+              ) : (
+                <>
+                  {activeRca.cause} (Origin)<br/>
+                  &nbsp;│<br/>
+                  &nbsp;└──► {activeRca.target} (Failure Point)
+                </>
+              )}
             </div>
             
             <div style={{ background: 'rgba(255,255,255,0.05)', padding: '1rem', borderRadius: '8px', borderLeft: '3px solid var(--accent-cyan)' }}>
-              <strong>AI Diagnosis:</strong><br/>
+              <strong>Diagnosis:</strong><br/>
               {activeRca.reason}
             </div>
           </div>

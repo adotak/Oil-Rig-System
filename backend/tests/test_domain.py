@@ -23,7 +23,7 @@ def test_robot_battery_drain():
     assert arm.is_operational
     
     arm.move_to(Position3D(10, 10, 0))
-    # It might trigger a random fault (1/20 chance) or move
+    # A small chance of a breakdown instead of a move
     if arm.is_operational:
         assert arm.battery_level == 95
         

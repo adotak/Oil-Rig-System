@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { api } from './api';
 import './chat.css';
 
 interface ChatPanelProps {
@@ -11,10 +12,14 @@ interface Message {
   text: string;
 }
 
+/** Shows **bold** text. Everything else stays plain text, so a message can never inject HTML. */
+const formatText = (text: string) =>
+  text.split(/\*\*(.+?)\*\*/g).map((part, i) => (i % 2 ? <strong key={i}>{part}</strong> : part));
+
 export const ChatPanel: React.FC<ChatPanelProps> = ({ token }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<Message[]>([
-    { id: 'msg-0', sender: 'orion', text: 'Hello. I am ORION, your autonomous AI supervisor. How can I assist you with the rig today?' }
+    { id: 'msg-0', sender: 'orion', text: "Hello. I am ORION, the rig's assistant. Ask me about a machine, the robots, or the rig's status." }
   ]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -33,30 +38,14 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ token }) => {
     setInput('');
     setIsLoading(true);
 
+    let reply: string;
     try {
-      const res = await fetch('http://localhost:8000/api/chat', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ message: userMsg.text })
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        const orionMsg: Message = { id: (Date.now() + 1).toString(), sender: 'orion', text: data.reply };
-        setMessages(prev => [...prev, orionMsg]);
-      } else {
-        const errormsg: Message = { id: (Date.now() + 1).toString(), sender: 'orion', text: 'Communication error with ORION server.' };
-        setMessages(prev => [...prev, errormsg]);
-      }
+      reply = (await api<{ reply: string }>('/api/chat', token, { message: userMsg.text })).reply;
     } catch (err) {
-      const errormsg: Message = { id: (Date.now() + 1).toString(), sender: 'orion', text: 'Network error. Cannot reach ORION.' };
-      setMessages(prev => [...prev, errormsg]);
-    } finally {
-      setIsLoading(false);
+      reply = err instanceof TypeError ? 'Network error. Cannot reach ORION.' : (err as Error).message;
     }
+    setMessages(prev => [...prev, { id: crypto.randomUUID?.() ?? String(Math.random()), sender: 'orion', text: reply }]);
+    setIsLoading(false);
   };
 
   const toggleChat = () => setIsOpen(!isOpen);
@@ -66,21 +55,21 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ token }) => {
       {/* Floating Chat Button */}
       <button className="chat-toggle-btn" onClick={toggleChat}>
         <span className="chat-icon">💬</span>
-        ORION NLP
+        Ask ORION
       </button>
 
       {/* Sliding Chat Panel */}
       <div className={`chat-panel ${isOpen ? 'open' : ''}`}>
         <div className="chat-header">
           <h3>ORION Supervisor</h3>
-          <button className="chat-close" onClick={toggleChat}>×</button>
+          <button className="chat-close" aria-label="Close chat" onClick={toggleChat}>×</button>
         </div>
         
         <div className="chat-messages">
           {messages.map(m => (
             <div key={m.id} className={`chat-message ${m.sender}`}>
               <div className="chat-bubble">
-                <span dangerouslySetInnerHTML={{ __html: m.text.replace(/\n/g, '<br/>') }} />
+                <span className="chat-text">{formatText(m.text)}</span>
               </div>
             </div>
           ))}
@@ -97,7 +86,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ token }) => {
         <form className="chat-input-area" onSubmit={handleSend}>
           <input 
             type="text" 
-            placeholder="Ask about V-101, robots..." 
+            placeholder="Ask about V-101, robots..."
+            aria-label="Message to ORION"
             value={input}
             onChange={e => setInput(e.target.value)}
             disabled={isLoading}

@@ -1,6 +1,5 @@
 from sqlalchemy import Column, Integer, String, Float, DateTime, Boolean
-from database import Base
-import datetime
+from database import Base, utcnow
 
 class Equipment(Base):
     __tablename__ = "equipment"
@@ -11,7 +10,7 @@ class Equipment(Base):
     status = Column(String) # 'Operational', 'Warning', 'Critical', 'Offline'
     health_score = Column(Float)
     failure_probability = Column(Float)
-    last_updated = Column(DateTime, default=datetime.datetime.utcnow)
+    last_updated = Column(DateTime, default=utcnow)
 
 class SensorReading(Base):
     __tablename__ = "sensor_readings"
@@ -20,7 +19,7 @@ class SensorReading(Base):
     equipment_id = Column(String, index=True)
     metric = Column(String) # 'pressure', 'temperature', 'vibration', 'flow_rate'
     value = Column(Float)
-    timestamp = Column(DateTime, default=datetime.datetime.utcnow)
+    timestamp = Column(DateTime, default=utcnow)
 
 class Incident(Base):
     __tablename__ = "incidents"
@@ -29,7 +28,7 @@ class Incident(Base):
     severity = Column(String) # 'P1', 'P2', 'P3', 'P4'
     description = Column(String)
     equipment_id = Column(String)
-    timestamp = Column(DateTime, default=datetime.datetime.utcnow)
+    timestamp = Column(DateTime, default=utcnow)
     resolved = Column(Boolean, default=False)
 
 class User(Base):
